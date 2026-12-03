@@ -1,17 +1,23 @@
 package com.lastbar.app;
 
+import android.app.AppOpsManager;
+import android.app.usage.UsageEvents;
+import android.app.usage.UsageStatsManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Process;
 import android.provider.MediaStore;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 final class Kit {
@@ -94,6 +100,56 @@ final class Kit {
                 if (out.size() >= 6) break;
             }
         }
+        return out;
+    }
+
+    static void setApps(Context c, List<String> l) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : l) { if (sb.length() > 0) sb.append(','); sb.append(p); }
+        sp(c).edit().putString("apps", sb.toString()).apply();
+    }
+
+    static List<String[]> pairs(Context c) {
+        List<String[]> out = new ArrayList<>();
+        for (String e : sp(c).getString("pairs", "").split(",")) {
+            String[] x = e.split("\\|");
+            if (x.length == 2 && !x[0].isEmpty() && !x[1].isEmpty()) out.add(x);
+        }
+        return out;
+    }
+
+    static void setPairs(Context c, List<String[]> l) {
+        StringBuilder sb = new StringBuilder();
+        for (String[] x : l) { if (sb.length() > 0) sb.append(','); sb.append(x[0]).append('|').append(x[1]); }
+        sp(c).edit().putString("pairs", sb.toString()).apply();
+    }
+
+    @SuppressWarnings("deprecation")
+    static boolean usageOk(Context c) {
+        try {
+            AppOpsManager a = (AppOpsManager) c.getSystemService(Context.APP_OPS_SERVICE);
+            return a.checkOpNoThrow("android:get_usage_stats", Process.myUid(), c.getPackageName())
+                == AppOpsManager.MODE_ALLOWED;
+        } catch (Exception e) { return false; }
+    }
+
+    static Set<String> active(Context c) {
+        Set<String> out = new HashSet<>();
+        try {
+            UsageStatsManager u = (UsageStatsManager) c.getSystemService(Context.USAGE_STATS_SERVICE);
+            long now = System.currentTimeMillis();
+            UsageEvents e = u.queryEvents(now - 6 * 3600 * 1000L, now);
+            UsageEvents.Event ev = new UsageEvents.Event();
+            Map<String, Integer> last = new HashMap<>();
+            while (e.hasNextEvent()) {
+                e.getNextEvent(ev);
+                int t = ev.getEventType();
+                if (t == UsageEvents.Event.MOVE_TO_FOREGROUND || t == UsageEvents.Event.MOVE_TO_BACKGROUND)
+                    last.put(ev.getPackageName(), t);
+            }
+            for (Map.Entry<String, Integer> en : last.entrySet())
+                if (en.getValue() == UsageEvents.Event.MOVE_TO_FOREGROUND) out.add(en.getKey());
+        } catch (Exception ignored) {}
         return out;
     }
 }

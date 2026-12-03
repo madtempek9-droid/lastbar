@@ -18,13 +18,18 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.function.Consumer;
 
 public class MainActivity extends Activity {
     static final String[] TITLES = {"Izinkan tampil di atas aplikasi lain", "Izinkan notifikasi",
@@ -83,7 +88,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if ("onb".equals(phase)) showOnb();
-        else if ("home".equals(phase)) refreshRun();
+        else if ("home".equals(phase)) showHome();
     }
 
     @Override public void onBackPressed() {
@@ -111,7 +116,7 @@ public class MainActivity extends Activity {
                 .setInterpolator(new OvershootInterpolator(2f)).start();
             cap.addView(t, p(dp(30), dp(30), i > 0 ? 10 : 0, 0, 0, 0));
         }
-        c.addView(cap);
+        c.addView(cap, p(-2, -2, 0, 0, 0, 0));
         TextView w = tv("Lastbar", 34, Kit.TEXT, true);
         w.setLetterSpacing(.02f);
         w.setAlpha(0);
@@ -342,10 +347,25 @@ public class MainActivity extends Activity {
         return w;
     }
 
+    String label(String pkg) {
+        try {
+            PackageManager pm = getPackageManager();
+            return pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception e) { return pkg; }
+    }
+
+    LinearLayout cardBox() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(Kit.card(this, 20));
+        c.setPadding(dp(18), dp(18), dp(18), dp(18));
+        return c;
+    }
+
     void pickApps() {
         PackageManager pm = getPackageManager();
         List<ResolveInfo> l = Kit.launchables(this);
-        List<String> cur = Kit.apps(this);
+        final List<String> cur = Kit.apps(this);
         final String[] names = new String[l.size()];
         final String[] pk = new String[l.size()];
         final boolean[] chk = new boolean[l.size()];
@@ -358,17 +378,81 @@ public class MainActivity extends Activity {
             .setTitle("Aplikasi di panel")
             .setMultiChoiceItems(names, chk, (d, w, c) -> chk[w] = c)
             .setPositiveButton("Simpan", (d, w) -> {
-                StringBuilder sb = new StringBuilder();
-                int n = 0;
-                for (int i = 0; i < pk.length; i++) if (chk[i]) {
-                    if (n++ > 0) sb.append(',');
-                    sb.append(pk[i]);
+                List<String> keep = new ArrayList<>();
+                for (String x : cur) {
+                    int idx = Arrays.asList(pk).indexOf(x);
+                    if (idx >= 0 && chk[idx]) keep.add(x);
                 }
-                Kit.sp(this).edit().putString("apps", sb.toString()).apply();
-                if (pickBtn != null) pickBtn.setText("Pilih aplikasi di panel (" + n + ")");
+                for (int i = 0; i < pk.length; i++) if (chk[i] && !keep.contains(pk[i])) keep.add(pk[i]);
+                Kit.setApps(this, keep);
+                if (pickBtn != null) pickBtn.setText("Pilih aplikasi (" + keep.size() + ")");
             })
             .setNegativeButton("Batal", null)
             .show();
+    }
+
+    void reorder() {
+        final List<String> l = new ArrayList<>(Kit.apps(this));
+        final PackageManager pm = getPackageManager();
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(8), dp(16), dp(8));
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        final Runnable[] draw = new Runnable[1];
+        draw[0] = () -> {
+            box.removeAllViews();
+            for (int i = 0; i < l.size(); i++) {
+                final int k = i;
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                ImageView ic = new ImageView(this);
+                try { ic.setImageDrawable(pm.getApplicationIcon(l.get(i))); } catch (Exception ignored) {}
+                row.addView(ic, p(dp(36), dp(36), 0, 0, 12, 0));
+                row.addView(tv(label(l.get(i)), 15, Kit.TEXT, false), new LinearLayout.LayoutParams(0, -2, 1f));
+                TextView up = tv("▲", 18, Kit.TEXT, true);
+                up.setPadding(dp(14), dp(10), dp(14), dp(10));
+                up.setOnClickListener(v -> { if (k > 0) { Collections.swap(l, k, k - 1); draw[0].run(); } });
+                TextView dn = tv("▼", 18, Kit.TEXT, true);
+                dn.setPadding(dp(14), dp(10), dp(6), dp(10));
+                dn.setOnClickListener(v -> { if (k < l.size() - 1) { Collections.swap(l, k, k + 1); draw[0].run(); } });
+                row.addView(up);
+                row.addView(dn);
+                box.addView(row);
+            }
+        };
+        draw[0].run();
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Urutan ikon")
+            .setView(sv)
+            .setPositiveButton("Simpan", (d, w) -> Kit.setApps(this, l))
+            .setNegativeButton("Batal", null)
+            .show();
+    }
+
+    void pickOne(String title, Consumer<String> cb) {
+        final List<ResolveInfo> l = Kit.launchables(this);
+        PackageManager pm = getPackageManager();
+        String[] names = new String[l.size()];
+        for (int i = 0; i < names.length; i++) names[i] = l.get(i).loadLabel(pm).toString();
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setItems(names, (d, w) -> cb.accept(l.get(w).activityInfo.packageName))
+            .setNegativeButton("Batal", null)
+            .show();
+    }
+
+    void addPair() {
+        pickOne("Aplikasi di kiri", a -> pickOne("Aplikasi di kanan", b -> {
+            if (a.equals(b)) {
+                Toast.makeText(this, "Pilih dua aplikasi yang berbeda", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            List<String[]> l = Kit.pairs(this);
+            l.add(new String[]{a, b});
+            Kit.setPairs(this, l);
+            showHome();
+        }));
     }
 
     void showHome() {
@@ -383,32 +467,85 @@ public class MainActivity extends Activity {
         runBtn = btn("", true);
         refreshRun();
         runBtn.setOnClickListener(v -> {
-            if (OverlayService.running) stopService(new Intent(this, OverlayService.class));
-            else if (Settings.canDrawOverlays(this)) startForegroundService(new Intent(this, OverlayService.class));
-            else { step = 0; showOnb(); return; }
+            if (OverlayService.running) {
+                Kit.sp(this).edit().putBoolean("on", false).apply();
+                stopService(new Intent(this, OverlayService.class));
+            } else if (Settings.canDrawOverlays(this)) {
+                startForegroundService(new Intent(this, OverlayService.class));
+            } else { step = 0; showOnb(); return; }
             runBtn.postDelayed(this::refreshRun, 500);
         });
         pg.addView(runBtn, p(-1, -2, 0, 18, 0, 0));
 
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(Kit.card(this, 20));
-        card.setPadding(dp(18), dp(18), dp(18), dp(18));
+        // Tampilan
+        LinearLayout card = cardBox();
         card.addView(seg("Posisi", "pos", new String[]{"Tengah", "Atas"}, new String[]{"mid", "up"}, "mid"));
         card.addView(seek("Tebal garis", "lh", 2, 12, 4), p(-1, -2, 0, 18, 0, 0));
         card.addView(seek("Panjang garis", "ll", 40, 240, 90), p(-1, -2, 0, 18, 0, 0));
         card.addView(swatches(), p(-1, -2, 0, 18, 0, 0));
         card.addView(seek("Ukuran ikon", "icon", 36, 64, 46), p(-1, -2, 0, 18, 0, 0));
-        pickBtn = btn("Pilih aplikasi di panel (" + Kit.apps(this).size() + ")", false);
-        pickBtn.setOnClickListener(v -> pickApps());
-        card.addView(pickBtn, p(-1, -2, 0, 22, 0, 0));
         pg.addView(card, p(-1, -2, 0, 18, 0, 0));
 
+        // Aplikasi
+        LinearLayout ac = cardBox();
+        ac.addView(tv("Aplikasi di panel", 16, Kit.TEXT, true));
+        pickBtn = btn("Pilih aplikasi (" + Kit.apps(this).size() + ")", false);
+        pickBtn.setOnClickListener(v -> pickApps());
+        ac.addView(pickBtn, p(-1, -2, 0, 12, 0, 0));
+        TextView ord = btn("Atur urutan ikon", false);
+        ord.setOnClickListener(v -> reorder());
+        ac.addView(ord, p(-1, -2, 0, 10, 0, 0));
+        pg.addView(ac, p(-1, -2, 0, 14, 0, 0));
+
+        // Pasangan aplikasi
+        LinearLayout pc = cardBox();
+        pc.addView(tv("Pasangan aplikasi", 16, Kit.TEXT, true));
+        pc.addView(tv("Satu ketuk di panel membuka dua aplikasi berdampingan: kiri dan kanan.", 13, Kit.MUTED, false),
+            p(-1, -2, 0, 6, 0, 0));
+        final List<String[]> prs = Kit.pairs(this);
+        for (int i = 0; i < prs.size(); i++) {
+            final int k = i;
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(tv(label(prs.get(i)[0]) + "  +  " + label(prs.get(i)[1]), 14, Kit.TEXT, false),
+                new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView x = tv("✕", 18, Kit.MUTED, true);
+            x.setPadding(dp(12), dp(6), dp(4), dp(6));
+            x.setOnClickListener(v -> { prs.remove(k); Kit.setPairs(this, prs); showHome(); });
+            row.addView(x);
+            pc.addView(row, p(-1, -2, 0, 10, 0, 0));
+        }
+        TextView add = btn("Tambah pasangan", false);
+        add.setOnClickListener(v -> addPair());
+        pc.addView(add, p(-1, -2, 0, 14, 0, 0));
+        pc.addView(seg("Buka sebagai jendela baru", "pairnew", new String[]{"Ya", "Tidak"},
+            new String[]{"yes", "no"}, "yes"), p(-1, -2, 0, 18, 0, 0));
+        pg.addView(pc, p(-1, -2, 0, 14, 0, 0));
+
+        // Perilaku
+        LinearLayout bc = cardBox();
+        bc.addView(seg("Tutup panel setelah membuka aplikasi", "autoclose", new String[]{"Tidak", "Ya"},
+            new String[]{"no", "yes"}, "no"));
+        bc.addView(seg("Jalan otomatis saat HP menyala", "auto", new String[]{"Ya", "Tidak"},
+            new String[]{"yes", "no"}, "yes"), p(-1, -2, 0, 18, 0, 0));
+        boolean uo = Kit.usageOk(this);
+        bc.addView(tv(uo ? "Titik aplikasi aktif: nyala ✓" : "Titik aplikasi aktif: belum nyala", 14,
+            uo ? 0xFF5BE0B0 : 0xFFD98A2B, true), p(-1, -2, 0, 18, 0, 0));
+        bc.addView(tv("Titik kecil di bawah ikon menandakan aplikasi yang sedang tampil di layar. Butuh izin Akses Penggunaan.",
+            13, Kit.MUTED, false), p(-1, -2, 0, 6, 0, 0));
+        if (!uo) {
+            TextView ub = btn("Beri Akses Penggunaan", false);
+            ub.setOnClickListener(v -> {
+                try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                catch (Exception e) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
+            });
+            bc.addView(ub, p(-1, -2, 0, 12, 0, 0));
+        }
+        pg.addView(bc, p(-1, -2, 0, 14, 0, 0));
+
+        // Jendela mengambang
         boolean ff = getPackageManager().hasSystemFeature("android.software.freeform_window_management");
-        LinearLayout fc = new LinearLayout(this);
-        fc.setOrientation(LinearLayout.VERTICAL);
-        fc.setBackground(Kit.card(this, 20));
-        fc.setPadding(dp(18), dp(18), dp(18), dp(18));
+        LinearLayout fc = cardBox();
         fc.addView(tv(ff ? "Jendela mengambang: didukung ✓" : "Jendela mengambang: belum aktif", 15,
             ff ? 0xFF5BE0B0 : 0xFFD98A2B, true));
         TextView ex = tv("Android hanya menampilkan aplikasi lain sebagai jendela kecil jika mode jendela bebas menyala. "

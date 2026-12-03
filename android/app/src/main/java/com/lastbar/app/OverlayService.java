@@ -31,6 +31,9 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.util.HashSet;
+import java.util.Set;
+
 public class OverlayService extends Service {
     static final String CH = "lastbar", STOP = "com.lastbar.app.STOP";
     static volatile boolean running = false;
@@ -51,8 +54,10 @@ public class OverlayService extends Service {
     final SharedPreferences.OnSharedPreferenceChangeListener pl =
         new SharedPreferences.OnSharedPreferenceChangeListener() {
             @Override public void onSharedPreferenceChanged(SharedPreferences p, String k) {
-                h.removeCallbacks(rebuild);
-                h.postDelayed(rebuild, 120);
+                if ("pos".equals(k) || "lh".equals(k) || "ll".equals(k) || "lc".equals(k)) {
+                    h.removeCallbacks(rebuild);
+                    h.postDelayed(rebuild, 120);
+                }
             }
         };
 
@@ -100,8 +105,13 @@ public class OverlayService extends Service {
     }
 
     @Override public int onStartCommand(Intent i, int f, int id) {
-        if (i != null && STOP.equals(i.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (i != null && STOP.equals(i.getAction())) {
+            Kit.sp(this).edit().putBoolean("on", false).apply();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         if (!Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY; }
+        Kit.sp(this).edit().putBoolean("on", true).apply();
         if (bar == null) buildBar(true);
         return START_STICKY;
     }
@@ -134,6 +144,8 @@ public class OverlayService extends Service {
     void openDrawer() {
         PackageManager pm = getPackageManager();
         int is = dp(Kit.icon(this));
+        Set<String> act = Kit.usageOk(this) ? Kit.active(this) : new HashSet<String>();
+        final boolean autoClose = "yes".equals(Kit.sp(this).getString("autoclose", "no"));
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(dp(12), dp(12), dp(12), dp(2));
@@ -143,11 +155,43 @@ public class OverlayService extends Service {
             ImageView iv = new ImageView(this);
             try { iv.setImageDrawable(pm.getApplicationIcon(pkg)); }
             catch (PackageManager.NameNotFoundException e) { continue; }
-            iv.setOnClickListener(v -> launch(pkg, "float"));
+            iv.setOnClickListener(v -> {
+                launch(pkg, "float", false);
+                if (autoClose) closeDrawer(true);
+            });
             iv.setOnLongClickListener(v -> { chooser(pkg); return true; });
-            LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(is, is);
-            ip.bottomMargin = dp(10);
-            col.addView(iv, ip);
+            FrameLayout w = new FrameLayout(this);
+            w.addView(iv, new FrameLayout.LayoutParams(is, is, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+            if (act.contains(pkg)) {
+                View dot = new View(this);
+                dot.setBackground(Kit.fill(this, 0xFFFFFFFF, 2.5f));
+                w.addView(dot, new FrameLayout.LayoutParams(dp(5), dp(5), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+            }
+            LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(is, is + dp(8));
+            wp.bottomMargin = dp(4);
+            col.addView(w, wp);
+            n++;
+        }
+        for (final String[] pr : Kit.pairs(this)) {
+            if (pm.getLaunchIntentForPackage(pr[0]) == null || pm.getLaunchIntentForPackage(pr[1]) == null) continue;
+            FrameLayout t = new FrameLayout(this);
+            t.setBackground(Kit.fill(this, 0x24FFFFFF, 14));
+            int s2 = (int) (is * .58f);
+            try {
+                ImageView a1 = new ImageView(this);
+                a1.setImageDrawable(pm.getApplicationIcon(pr[0]));
+                t.addView(a1, new FrameLayout.LayoutParams(s2, s2, Gravity.TOP | Gravity.START));
+                ImageView b1 = new ImageView(this);
+                b1.setImageDrawable(pm.getApplicationIcon(pr[1]));
+                t.addView(b1, new FrameLayout.LayoutParams(s2, s2, Gravity.BOTTOM | Gravity.END));
+            } catch (PackageManager.NameNotFoundException e) { continue; }
+            t.setOnClickListener(v -> {
+                launchPair(pr[0], pr[1]);
+                if (autoClose) closeDrawer(true);
+            });
+            LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(is, is);
+            tp.bottomMargin = dp(12);
+            col.addView(t, tp);
             n++;
         }
         TextView gear = new TextView(this);
@@ -159,7 +203,7 @@ public class OverlayService extends Service {
         gear.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
         LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(is, is);
-        gp.bottomMargin = dp(10);
+        gp.bottomMargin = dp(12);
         col.addView(gear, gp);
         n++;
 
@@ -167,7 +211,7 @@ public class OverlayService extends Service {
         boolean land = m.widthPixels > m.heightPixels;
         int maxH = land ? Math.min((int) (m.heightPixels * .72f), dp(260))
                         : Math.min((int) (m.heightPixels * .62f), dp(440));
-        int hh = Math.min(dp(14) + n * (is + dp(10)), maxH);
+        int hh = Math.min(dp(14) + n * (is + dp(12)), maxH);
         ScrollView sv = new ScrollView(this);
         sv.setVerticalScrollBarEnabled(false);
         sv.setBackground(Kit.glass(this, 26));
@@ -220,14 +264,14 @@ public class OverlayService extends Service {
         c.setPadding(dp(6), dp(6), dp(6), dp(6));
         c.setBackground(Kit.glass(this, 20));
         String[][] opts = {{"Setengah kiri", "left"}, {"Setengah kanan", "right"},
-            {"Jendela mengambang", "float"}, {"Layar penuh", "full"}};
+            {"Jendela mengambang", "float"}, {"Jendela baru (paksa)", "force"}, {"Layar penuh", "full"}};
         for (final String[] o : opts) {
             TextView t = new TextView(this);
             t.setText(o[0]);
             t.setTextSize(15);
             t.setTextColor(Kit.TEXT);
             t.setPadding(dp(16), dp(12), dp(16), dp(12));
-            t.setOnClickListener(v -> { dismissChooser(); launch(pkg, o[1]); });
+            t.setOnClickListener(v -> { dismissChooser(); launch(pkg, o[1], false); });
             c.addView(t);
         }
         c.setOnTouchListener((v, e) -> {
@@ -241,17 +285,24 @@ public class OverlayService extends Service {
         chooser = c;
     }
 
-    void launch(String pkg, String mode) {
+    void launchPair(final String a, final String b) {
+        final boolean multi = "yes".equals(Kit.sp(this).getString("pairnew", "yes"));
+        launch(a, "left", multi);
+        h.postDelayed(() -> launch(b, "right", multi), 450);
+    }
+
+    void launch(String pkg, String mode, boolean multi) {
         Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
         if (i == null) return;
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if ("force".equals(mode) || multi) i.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         DisplayMetrics m = getResources().getDisplayMetrics();
         int W = m.widthPixels, H = m.heightPixels;
         boolean land = W > H;
         Rect r = null;
         if ("left".equals(mode)) r = new Rect(0, 0, W / 2, H);
         else if ("right".equals(mode)) r = new Rect(W / 2, 0, W, H);
-        else if ("float".equals(mode)) {
+        else if ("float".equals(mode) || "force".equals(mode)) {
             int w = (int) (W * (land ? .4f : .66f)), hh = (int) (H * (land ? .64f : .4f));
             int l = Math.min((int) (W * .2f), W - w), t = (int) (H * .09f);
             r = new Rect(l, t, l + w, t + hh);
