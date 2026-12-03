@@ -15,6 +15,19 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Siapkan keystore tetap
+        run: |
+          if [ ! -f android/lastbar.keystore ]; then
+            keytool -genkeypair -keystore android/lastbar.keystore -storetype PKCS12 \
+              -storepass lastbar123 -keypass lastbar123 -alias lastbar \
+              -keyalg RSA -keysize 2048 -validity 36500 \
+              -dname "CN=Lastbar, O=Lastbar, C=ID"
+            git config user.name "github-actions"
+            git config user.email "actions@github.com"
+            git add android/lastbar.keystore
+            git commit -m "Tambah keystore tetap"
+            git push
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
